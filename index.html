@@ -326,7 +326,6 @@
 
     // =========================================================================
     // LAYER BACKEND FIREBASE SPARK (100% CLIENT SDK + FIRESTORE + STORAGE)
-    // Tanpa perlu Cloud Functions / Blaze / Terminal!
     // =========================================================================
     const Backend = {
       loadConfig() {
@@ -377,7 +376,6 @@
         return `${clean}@${EMAIL_DOMAIN}`;
       },
 
-      // Membuat akun murid di Firebase Auth menggunakan Secondary App agar Proktor tidak ter-logout!
       async createAuthAccountSecondary(email, password) {
         const appName = `SecondaryProvisioner_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const secApp = firebase.initializeApp(CBT.config.firebaseConfig, appName);
@@ -417,7 +415,6 @@
         }
       },
 
-      // --- 1. Bootstrap Proktor Pertama (Mode Spark) ---
       async bootstrapProktor({ setup_key, username, nama_lengkap, password }) {
         if (!setup_key || setup_key !== SPARK_SETUP_CODE) {
           throw new Error('Kunci Setup salah! Gunakan: SETUP-CBT-2026');
@@ -451,7 +448,6 @@
         return { ok: true, username: cleanUser };
       },
 
-      // --- 2. Manajemen Akun Murid (Mode Spark) ---
       async createMurid({ username, nama_lengkap, kelas_id, jenis_kelamin, password }) {
         const cleanUser = String(username || '').trim();
         if (!cleanUser || !nama_lengkap) throw new Error('NIS/Username dan nama lengkap wajib diisi.');
@@ -560,7 +556,6 @@
         return { ok: true, berhasil, gagal };
       },
 
-      // --- 3. Klaim Sesi Tunggal & Deteksi Login Ganda ---
       async claimActiveSession(deviceInfo) {
         const uid = CBT.fb.auth.currentUser.uid;
         const userRef = CBT.fb.db.collection('users').doc(uid);
@@ -624,7 +619,6 @@
         return { session_token: newToken, duplicate_detected: duplicateDetected };
       },
 
-      // --- 4. Heartbeat Sesi ---
       async heartbeatSesi({ session_token, sesi_id }) {
         const uid = CBT.fb.auth.currentUser?.uid;
         if (!uid) return { valid: false, alasan: 'belum_login' };
@@ -666,7 +660,6 @@
         return { valid: true, server_now_ms: Date.now() };
       },
 
-      // --- 5. Mulai Sesi Ujian & Ambil Soal (Tanpa membaca sub-koleksi rahasia!) ---
       async mulaiDanAmbilSoalUjian({ ujian_id, token, session_token, device_info }) {
         const uid = CBT.fb.auth.currentUser.uid;
         const userSnap = await CBT.fb.db.collection('users').doc(uid).get();
@@ -776,7 +769,10 @@
           });
         });
 
-        const jwbSnap = await CBT.fb.db.collection('jawaban').where('sesi_id', '==', sesiDocId).get();
+        const jwbSnap = await CBT.fb.db.collection('jawaban')
+          .where('user_id', '==', uid)
+          .where('sesi_id', '==', sesiDocId)
+          .get();
         const jawabanMap = {};
         jwbSnap.forEach((doc) => {
           const j = doc.data();
@@ -796,7 +792,6 @@
         };
       },
 
-      // --- 6. Simpan Jawaban ---
       async simpanJawaban({ sesi_id, soal_id, jawaban_json, ragu_ragu }) {
         const uid = CBT.fb.auth.currentUser.uid;
         const sesiRef = CBT.fb.db.collection('sesi_ujian').doc(sesi_id);
@@ -806,7 +801,10 @@
 
         await dbSetJawaban(sesi_id, sesi.ujian_id, uid, soal_id, jawaban_json, ragu_ragu);
 
-        const allJwbSnap = await CBT.fb.db.collection('jawaban').where('sesi_id', '==', sesi_id).get();
+        const allJwbSnap = await CBT.fb.db.collection('jawaban')
+          .where('user_id', '==', uid)
+          .where('sesi_id', '==', sesi_id)
+          .get();
         let progres = 0;
         allJwbSnap.forEach((doc) => {
           const j = doc.data().jawaban_json || {};
@@ -820,18 +818,14 @@
         return { ok: true, progres_terjawab: progres };
       },
 
-      // --- 7. Selesaikan Ujian ---
       async selesaikanUjian({ sesi_id, alasan = 'dikumpulkan_peserta' }) {
         const sesiRef = CBT.fb.db.collection('sesi_ujian').doc(sesi_id);
         const sesiSnap = await sesiRef.get();
         if (!sesiSnap.exists) throw new Error('Sesi ujian tidak ditemukan.');
         const sesi = sesiSnap.data();
 
-        const ujianSnap = await CBT.fb.db.collection('ujian').doc(sesi.ujian_id).get();
-        const ujian = ujianSnap.data();
         const finalStatus = alasan === 'dikeluarkan_proktor' ? 'dikeluarkan' : 'selesai';
 
-        // Jika dipanggil oleh Proktor, Proktor bisa langsung menghitung nilai otomatis dari sub-koleksi rahasia!
         if (CBT.user?.role === 'proktor') {
           await Backend.regradeSesiAsProktor(sesi_id);
           await sesiRef.update({
@@ -843,8 +837,6 @@
           return { ok: true, status: finalStatus, nilai_akhir: updated.nilai_akhir, tampilkan_nilai: true };
         }
 
-        // Jika dipanggil oleh Peserta: peserta tidak punya akses baca ke `rahasia/kunci`,
-        // jadi status ditandai selesai & nilai akan otomatis dihitung saat Proktor membuka Rekap Nilai!
         await sesiRef.update({
           status: finalStatus,
           waktu_selesai_aktual_ms: Date.now(),
@@ -855,7 +847,6 @@
         return { ok: true, status: finalStatus, nilai_akhir: null, tampilkan_nilai: false };
       },
 
-      // --- Penilaian Otomatis Terverifikasi oleh Proktor (Membaca sub-koleksi rahasia/kunci) ---
       async regradeSesiAsProktor(sesiId) {
         const sesiRef = CBT.fb.db.collection('sesi_ujian').doc(sesiId);
         const sesiSnap = await sesiRef.get();
@@ -944,7 +935,6 @@
         });
       },
 
-      // --- 8. Catat Pelanggaran & Sanksi Bertingkat ---
       async catatPelanggaran({ sesi_id, jenis, nomor_soal = null, detail = '', device_info = {} }) {
         const uid = CBT.fb.auth.currentUser.uid;
         const sesiRef = CBT.fb.db.collection('sesi_ujian').doc(sesi_id);
@@ -1007,7 +997,6 @@
         };
       },
 
-      // --- 9. Aksi Proktor pada Sesi ---
       async proktorAksiSesi({ sesi_id, aksi, payload = {} }) {
         const sesiRef = CBT.fb.db.collection('sesi_ujian').doc(sesi_id);
         const sesiSnap = await sesiRef.get();
@@ -1059,7 +1048,6 @@
         return { ok: true };
       },
 
-      // --- 10. Penilaian Manual Uraian ---
       async proktorNilaiUraian({ jawaban_id, skor, catatan = '' }) {
         const jwbRef = CBT.fb.db.collection('jawaban').doc(jawaban_id);
         const jwbSnap = await jwbRef.get();
@@ -6010,7 +5998,6 @@
         const ujian = ModRekap.ujianList.find((u) => u.id === ujianId);
         const kMap = new Map(CBT.cache.kelas.map((k) => [k.id, k]));
 
-        // Otomatis hitung nilai peserta yang baru mengumpulkan (memakai kunci rahasia milik Proktor)
         const pendingSnap = await CBT.fb.db.collection('sesi_ujian')
           .where('ujian_id', '==', ujianId)
           .where('butuh_penilaian_auto', '==', true)
